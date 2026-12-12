@@ -45,11 +45,13 @@ panel.querySelector('h2').nextElementSibling.textContent = '구글 로그인으�
 let col = null, device = '';
 try { device = localStorage.getItem('loop-device') || ''; if (!device) { device = Math.random().toString(36).slice(2, 10); localStorage.setItem('loop-device', device); } } catch { device = Math.random().toString(36).slice(2, 10); }
 const others = new Set(), mine = new Map(), cardSent = new Map();
+let settingsSent = '';
 const safeId = s => s.replace(/[^A-Za-z0-9_\-.~:@+]/g, '_');
 
 async function pull() {
   const snap = await getDocs(col); let changed = false;
   const logs = new Map(data.logs.map(l => [l.id, l])), custom = new Map(data.custom.map(c => [c.id, c]));
+  let remoteSettings = null;
   snap.forEach(d => {
     const body = d.data(); if (!body) return;
     if (d.id.startsWith('log~')) {
@@ -60,18 +62,23 @@ async function pull() {
       const c = body.card, old = custom.get(c.id); cardSent.set(c.id, c.updatedAt || '');
       if (validBackup({ version: 1, custom: [c], logs: [] }) && (!old || (c.updatedAt || '') > (old.updatedAt || ''))) { custom.set(c.id, c); changed = true; }
     } else if (d.id === 'misc~memos') window.loopMemos?.merge?.(body.memos || []);
+    else if (d.id === 'misc~settings' && body.settings && typeof body.settings === 'object') remoteSettings = body.settings;
   });
-  if (changed) {
-    data = { version: 1, custom: [...custom.values()], logs: [...logs.values()].sort((a, b) => Date.parse(a.time) - Date.parse(b.time)) };
+  const settings = mergeSettings(data.settings, remoteSettings);
+  const settingsChanged = JSON.stringify(mergeSettings(data.settings, null)) !== JSON.stringify(settings);
+  if (changed || settingsChanged) {
+    data = { version: 1, custom: [...custom.values()], logs: [...logs.values()].sort((a, b) => Date.parse(a.time) - Date.parse(b.time)), settings };
     await localSave().catch(() => {}); updateToday(); refreshPatterns?.();
     if (!$('history').hidden) renderHistory(); if (!$('library').hidden) renderLibrary();
-  }
+  } else data.settings = settings;
 }
 async function push() {
   const byDay = new Map();
   for (const l of data.logs) { if (others.has(l.id)) continue; const k = 'log~' + device + '~' + l.time.slice(0, 10); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(l); }
   for (const [k, logs] of byDay) { const sig = logs.map(l => l.id).join(); if (mine.get(k) === sig) continue; await setDoc(doc(col, k), { logs }); mine.set(k, sig); }
   for (const c of data.custom) { const v = c.updatedAt || ''; if (cardSent.get(c.id) === v) continue; await setDoc(doc(col, 'card~' + safeId(c.id)), { card: c }); cardSent.set(c.id, v); }
+  const settingsSig = JSON.stringify(data.settings || { dailyGoal: 10 });
+  if (settingsSig !== settingsSent) { await setDoc(doc(col, 'misc~settings'), { settings: data.settings || { dailyGoal: 10 } }); settingsSent = settingsSig; }
 }
 const localSave = save; let busy = Promise.resolve();
 save = async () => {
